@@ -1,0 +1,84 @@
+#!/bin/sh
+
+SCRIPT="/root/podkop-auto-update.sh"
+CRON="/etc/crontabs/root"
+CRON_LINE="*/30 * * * * /root/podkop-auto-update.sh"
+LOG="/root/podkop-auto-update.log"
+STATE="/root/podkop-auto-update.state"
+
+json_escape() {
+    sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\r//g; s/$/\\n/' | tr -d '\n'
+}
+
+json_field() {
+    printf '"%s":"%s"' "$1" "$(printf '%s' "$2" | json_escape)"
+}
+
+enabled() {
+    grep -q '^[^#].*/root/podkop-auto-update.sh' "$CRON" 2>/dev/null && printf true || printf false
+}
+
+current_version() {
+    /usr/bin/podkop show_version 2>/dev/null | head -1 | sed 's/[[:space:]]//g'
+}
+
+latest_version() {
+    wget -q -T 12 -O - https://api.github.com/repos/itdoginfo/podkop/releases/latest 2>/tmp/podkop-auto-update-luci-api.err |
+        tr ',' '\n' |
+        sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
+        head -1
+}
+
+status_json() {
+    local en current latest cron_line state logs script_info
+    en="$(enabled)"
+    current="$(current_version)"
+    latest="$(latest_version)"
+    cron_line="$(grep '/root/podkop-auto-update.sh' "$CRON" 2>/dev/null || true)"
+    state="$(cat "$STATE" 2>/dev/null || true)"
+    logs="$(tail -80 "$LOG" 2>/dev/null || true)"
+    script_info="$(ls -l "$SCRIPT" 2>/dev/null || true)"
+
+    printf '{'
+    json_field enabled "$en"; printf ','
+    json_field current "$current"; printf ','
+    json_field latest "$latest"; printf ','
+    json_field cron_line "$cron_line"; printf ','
+    json_field state "$state"; printf ','
+    json_field logs "$logs"; printf ','
+    json_field script_info "$script_info"
+    printf '}\n'
+}
+
+enable_updater() {
+    touch "$CRON"
+    grep -v '/root/podkop-auto-update.sh' "$CRON" > /tmp/podkop-auto-update-cron
+    printf '%s\n' "$CRON_LINE" >> /tmp/podkop-auto-update-cron
+    cat /tmp/podkop-auto-update-cron > "$CRON"
+    rm -f /tmp/podkop-auto-update-cron
+    /etc/init.d/cron restart >/dev/null 2>&1 || true
+    logger -t podkop-auto-update "cron enabled"
+    echo "Podkop auto update enabled: $CRON_LINE"
+}
+
+disable_updater() {
+    touch "$CRON"
+    grep -v '/root/podkop-auto-update.sh' "$CRON" > /tmp/podkop-auto-update-cron
+    cat /tmp/podkop-auto-update-cron > "$CRON"
+    rm -f /tmp/podkop-auto-update-cron
+    /etc/init.d/cron restart >/dev/null 2>&1 || true
+    logger -t podkop-auto-update "cron disabled"
+    echo "Podkop auto update disabled."
+}
+
+case "$1" in
+    status) status_json ;;
+    read) cat "$SCRIPT" 2>/dev/null ;;
+    chmod) chmod +x "$SCRIPT"; echo "Script saved and made executable." ;;
+    enable) chmod +x "$SCRIPT"; enable_updater ;;
+    disable) disable_updater ;;
+    check) chmod +x "$SCRIPT"; "$SCRIPT" check 2>&1 ;;
+    update) chmod +x "$SCRIPT"; "$SCRIPT" force 2>&1 ;;
+    log) tail -160 "$LOG" 2>/dev/null || true ;;
+    *) echo "Usage: $0 status|read|chmod|enable|disable|check|update|log" >&2; exit 1 ;;
+esac
